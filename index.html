@@ -130,7 +130,7 @@
 <div id="app"></div>
 <div id="toast" class="toast" hidden></div>
 <script>
-const APP_VERSION = "2026.10.42";
+const APP_VERSION = "2026.10.43";
 const COLORS = [["red","#e23d3d","красный"],["blue","#2f6bff","синий"],["green","#1f9d55","зелёный"],["orange","#f07300","оранжевый"],["violet","#7a3ff0","фиолетовый"],["teal","#0e9aa7","бирюзовый"],["pink","#e84393","розовый"],["yellow","#e6a100","жёлтый"]];
 const LEGACY_COLOR = { umber: "red", olive: "green", slate: "blue", clay: "orange", pine: "teal", cocoa: "violet", rust: "pink", stone: "yellow" };
 const ICONS = {
@@ -363,26 +363,32 @@ function depositMap(restock) {
   }
   return m;
 }
-function applyBank(shares, carried, deposits) {
+function applyBank(shares, carried, deposits, buyerId) {
   const next = new Map(carried);
   const seen = new Set();
   const lines = [];
+  const settleOne = (personId, share, cups, extra) => {
+    const prev = carried.get(personId) || 0;
+    const deposit = deposits.get(personId) || 0;
+    const available = prev + deposit;
+    const unpaid = Math.max(0, share - available);
+    let left = Math.max(0, available - share);
+    let fronted = 0;
+    if (personId === buyerId) {
+      const kept = Math.max(0, prev - share);
+      fronted = left - kept;
+      left = kept;
+    }
+    next.set(personId, left);
+    lines.push(Object.assign({ personId, cups, shareKopecks: share, deposit, carriedIn: prev, unpaid, left, fronted }, extra || {}));
+  };
   for (const sh of shares) {
     seen.add(sh.personId);
-    const prev = carried.get(sh.personId) || 0;
-    const deposit = deposits.get(sh.personId) || 0;
-    const available = prev + deposit;
-    const unpaid = Math.max(0, sh.shareKopecks - available);
-    const left = Math.max(0, available - sh.shareKopecks);
-    next.set(sh.personId, left);
-    lines.push({ personId: sh.personId, cups: sh.cups, shareKopecks: sh.shareKopecks, deposit, carriedIn: prev, unpaid, left, coffeeKopecks: sh.coffeeKopecks ?? sh.shareKopecks, extraKopecks: sh.extraKopecks || 0, extraTotal: sh.extraTotal || 0, extraBits: sh.extraBits || [] });
+    settleOne(sh.personId, sh.shareKopecks, sh.cups, { coffeeKopecks: sh.coffeeKopecks ?? sh.shareKopecks, extraKopecks: sh.extraKopecks || 0, extraTotal: sh.extraTotal || 0, extraBits: sh.extraBits || [] });
   }
   for (const [pid, deposit] of deposits) {
-    if (seen.has(pid)) continue;
-    const prev = carried.get(pid) || 0;
-    const left = prev + deposit;
-    next.set(pid, left);
-    lines.push({ personId: pid, cups: 0, shareKopecks: 0, deposit, carriedIn: prev, unpaid: 0, left });
+    if (seen.has(pid) || !deposit) continue;
+    settleOne(pid, 0, 0, {});
   }
   return { lines, carried: next };
 }
@@ -391,7 +397,7 @@ function bankRun(list) {
   const steps = [];
   for (const restock of sortRestocks(list)) {
     const s = settle(restock);
-    const applied = applyBank(s.shares, carried, depositMap(restock));
+    const applied = applyBank(s.shares, carried, depositMap(restock), restock.buyerId);
     carried = applied.carried;
     steps.push({ restock, coverage: s.coverage, total: s.total, coffee: s.coffee, extra: s.extra, lines: applied.lines });
   }
@@ -658,7 +664,7 @@ function previewCarry(draft) {
   const prior = state.restocks.filter((r) => r.id !== draft.id);
   const { carried } = bankRun(prior);
   const settlement = previewShares(draft);
-  return applyBank(settlement.shares, carried, depositMap({ deposits: draft.deposits || [] }));
+  return applyBank(settlement.shares, carried, depositMap({ deposits: draft.deposits || [] }), draft.buyerId);
 }
 function ico(paths) { return `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${paths}</svg>`; }
 function cupSvg() {
@@ -1248,14 +1254,14 @@ function checkExplain(l, totalCups, totalMoney) {
     if (deposit) {
       rows.push({ text: "Внёс сейчас: " + money(deposit), kind: "bank" });
       const rest = afterBank - deposit;
-      rows.push({ text: money(afterBank) + " − " + money(deposit) + " = " + (rest > 0 ? money(rest) : "0, переплата " + money(-rest)), kind: "calc" });
+      rows.push({ text: l.fronted ? "Оплатил за остальных " + money(l.fronted) + " — на следующую закупку не переносится" : money(afterBank) + " − " + money(deposit) + " = " + (rest > 0 ? money(rest) : "0, переплата " + money(-rest)), kind: "calc" });
     } else if (bank > share) {
       rows.push({ text: "В банке остаётся: " + money(bank - share), kind: "bank" });
     }
   } else if (deposit) {
     rows.push({ text: "Внёс сейчас: " + money(deposit), kind: "bank" });
     const rest = share - deposit;
-    rows.push({ text: money(share) + " − " + money(deposit) + " = " + (rest > 0 ? money(rest) : "0, переплата " + money(-rest)), kind: "calc" });
+    rows.push({ text: l.fronted ? "Оплатил за остальных " + money(l.fronted) + " — на следующую закупку не переносится" : money(share) + " − " + money(deposit) + " = " + (rest > 0 ? money(rest) : "0, переплата " + money(-rest)), kind: "calc" });
   }
   rows.push({ text: "К оплате: " + money(due), kind: "due" });
   if (left && !(bank > share && !deposit)) rows.push({ text: "Банк после чека: " + money(left), kind: "bank" });
@@ -1438,7 +1444,7 @@ function restockSheet() {
       <label class="lbl">Сколько последних периодов закрывает закупка</label><input class="field" name="periods" type="number" min="1" value="${d.periodsCovered || packCount(d.packs)}" /><p class="help">Само ставится по числу пачек. Если нужно иначе — поправьте это поле.</p>
       <label class="row" style="margin-top:8px;font-size:14px"><input name="matched" type="checkbox" ${d.splitMode === "matched" ? "checked" : ""}/> Каждая пачка на свой период</label>
       <h3>Кто сколько внёс</h3>
-      <p class="help">Сумма человека, не цена пачки. Если внёс больше своей доли, лишнее перейдёт на следующую закупку.</p>
+      <p class="help">Сумма человека, не цена пачки. Если внёс больше своей доли, лишнее ждёт следующую закупку. У того, кто купил, лишнее — это долг остальных, в банк оно не попадает.</p>
       ${payers.map((p) => `<label class="lbl">${esc(p.name)}, ₽</label><input class="field" data-dep="${p.id}" inputmode="decimal" placeholder="0" value="${esc(depValue(p.id))}" />`).join("")}
       <label class="lbl">Заметка</label><textarea class="field" name="note">${esc(d.note || "")}</textarea>
       <div class="card"><div class="muted">${splitHead} · ${formatDayShort(live.coverage.start)} — ${formatDayShort(live.coverage.end)}</div>${shownLines.map((s) => `<div class="split" style="margin-top:8px"><span>${esc(nameOf(s.personId))} · ${cupsOf(s.cups, previewCups)}</span><b>${money(s.unpaid || 0)}</b></div>${lineText(s)}`).join("") || `<div class="muted">Нет чашек в периоде — сумма делится поровну.</div>`}</div>
