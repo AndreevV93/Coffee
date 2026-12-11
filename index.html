@@ -130,7 +130,7 @@
 <div id="app"></div>
 <div id="toast" class="toast" hidden></div>
 <script>
-const APP_VERSION = "2026.10.39";
+const APP_VERSION = "2026.10.42";
 const COLORS = [["red","#e23d3d","красный"],["blue","#2f6bff","синий"],["green","#1f9d55","зелёный"],["orange","#f07300","оранжевый"],["violet","#7a3ff0","фиолетовый"],["teal","#0e9aa7","бирюзовый"],["pink","#e84393","розовый"],["yellow","#e6a100","жёлтый"]];
 const LEGACY_COLOR = { umber: "red", olive: "green", slate: "blue", clay: "orange", pine: "teal", cocoa: "violet", rust: "pink", stone: "yellow" };
 const ICONS = {
@@ -178,12 +178,12 @@ function colorOf(id) { return (COLORS.find((c) => c[0] === canonColor(id)) || CO
 function personById(id) { return state.people.find((p) => p.id === id); }
 function nameOf(id) { return personById(id)?.name || "Кто-то"; }
 
-function emptyState() { return { people: [], cups: [], restocks: [], openings: [], notes: [], updatedAt: "1970-01-01T00:00:00.000Z" }; }
+function emptyState() { return { people: [], cups: [], restocks: [], openings: [], notes: [], repayments: [], updatedAt: "1970-01-01T00:00:00.000Z" }; }
 function normalize(raw) {
   const s = raw && typeof raw === "object" ? raw : {};
   const restocks = (Array.isArray(s.restocks) ? s.restocks : []).map((r) => ({
     id: r.id || uid(), date: r.date || todayISO(), buyerId: r.buyerId || "",
-    packs: (r.packs || []).map((p) => ({ id: p.id || uid(), name: p.name || "Кофе", priceKopecks: Number(p.priceKopecks) || 0, massGrams: Number(p.massGrams) || 250 })),
+    packs: (r.packs || []).map((p) => ({ id: p.id || uid(), name: p.name || "Кофе", priceKopecks: Number(p.priceKopecks) || 0, massGrams: Number(p.massGrams) || 250, qty: Math.max(1, Math.min(99, Math.round(Number(p.qty) || 1))) })),
     extras: (Array.isArray(r.extras) ? r.extras : []).filter((e) => e && Number(e.priceKopecks) > 0).map((e) => ({ id: e.id || uid(), name: (e.name || "Расход").trim() || "Расход", priceKopecks: Math.round(Number(e.priceKopecks) || 0), from: e.from || "", to: e.to || "" })),
     periodsCovered: Math.max(1, Number(r.periodsCovered) || (r.packs || []).length || 1),
     coverageStart: r.coverageStart || "", splitMode: r.splitMode === "matched" ? "matched" : "pooled", note: r.note || "",
@@ -196,6 +196,7 @@ function normalize(raw) {
     cups: (Array.isArray(s.cups) ? s.cups : []).filter((c) => c && c.cups > 0).map((c) => ({ date: c.date, personId: c.personId, cups: Math.max(0, Math.round(Number(c.cups) || 0)) })),
     restocks, openings: openings.map((o) => ({ id: o.id || uid(), date: o.date, packId: o.packId })),
     notes: (Array.isArray(s.notes) ? s.notes : []).filter((n) => n && n.date && String(n.text || "").trim()).map((n) => ({ date: n.date, text: String(n.text).trim().slice(0, 500) })),
+    repayments: (Array.isArray(s.repayments) ? s.repayments : []).filter((p) => p && p.fromId && p.toId && Number(p.amountKopecks) > 0).map((p) => ({ id: p.id || uid(), date: p.date || todayISO(), fromId: p.fromId, toId: p.toId, amountKopecks: Math.round(Number(p.amountKopecks) || 0) })),
     updatedAt: s.updatedAt || "1970-01-01T00:00:00.000Z",
   };
 }
@@ -222,13 +223,23 @@ function toast(text) { const el = document.getElementById("toast"); el.textConte
 
 function sortRestocks(list) { return [...list].sort((a, b) => a.date === b.date ? a.id.localeCompare(b.id) : a.date < b.date ? -1 : 1); }
 function sortOpenings(list) { return [...list].sort((a, b) => a.date === b.date ? a.id.localeCompare(b.id) : a.date < b.date ? -1 : 1); }
-function coffeeKopecks(r) { return (r.packs || []).reduce((s, p) => s + (p.priceKopecks || 0), 0); }
+function packQty(p) { const n = Math.round(Number(p && p.qty) || 1); return Number.isFinite(n) && n >= 1 ? Math.min(n, 99) : 1; }
+function packCost(p) { return (Number(p.priceKopecks) || 0) * packQty(p); }
+function packCount(packs) { return (packs || []).reduce((s, p) => s + packQty(p), 0); }
+function packUnits(packs) { const out = []; for (const p of packs || []) for (let i = 0; i < packQty(p); i++) out.push(p); return out; }
+function packLabel(p) {
+  const q = packQty(p);
+  const head = q > 1 ? (p.name || "Кофе") + " × " + q + " · " + money(packCost(p)) + " (" + money(p.priceKopecks) + " за шт.)" : (p.name || "Кофе") + " · " + money(p.priceKopecks);
+  return head + " · " + formatMass(p.massGrams);
+}
+function coffeeKopecks(r) { return (r.packs || []).reduce((s, p) => s + packCost(p), 0); }
 function extraKopecks(r) { return (r.extras || []).reduce((s, e) => s + (e.priceKopecks || 0), 0); }
 function totalKopecks(r) { return coffeeKopecks(r) + extraKopecks(r); }
 function cupsInRange(cups, start, end) { const map = new Map(); for (const e of cups) { if (e.cups <= 0 || e.date < start || e.date >= end) continue; map.set(e.personId, (map.get(e.personId) || 0) + e.cups); } return map; }
 function earliestCup(cups) { let min = null; for (const e of cups) if (e.cups > 0 && (!min || e.date < min)) min = e.date; return min; }
 function findPack(packId) { for (const r of state.restocks) { const p = r.packs.find((x) => x.id === packId); if (p) return { pack: p, restock: r }; } return null; }
-function unopened() { const opened = new Set(state.openings.map((o) => o.packId)); const rows = []; for (const r of sortRestocks(state.restocks)) for (const p of r.packs) if (!opened.has(p.id)) rows.push({ pack: p, restock: r }); return rows; }
+function openedCount(packId) { return state.openings.filter((o) => o.packId === packId).length; }
+function unopened() { const rows = []; for (const r of sortRestocks(state.restocks)) for (const p of r.packs) { const left = packQty(p) - openedCount(p.id); if (left > 0) rows.push({ pack: p, restock: r, left }); } return rows; }
 function lastPackDefaults(name) {
   const packs = sortRestocks(state.restocks).flatMap((r) => r.packs);
   if (name && name.trim()) { const needle = name.trim().toLowerCase(); for (let i = packs.length - 1; i >= 0; i--) if (packs[i].name.trim().toLowerCase() === needle) return { name: packs[i].name, priceKopecks: packs[i].priceKopecks, massGrams: packs[i].massGrams || 250 }; }
@@ -325,12 +336,12 @@ function settle(restock) {
   const coverage = computeCoverage(restock);
   const coffee = coffeeKopecks(restock);
   const extra = extraKopecks(restock);
-  const canMatch = restock.splitMode === "matched" && restock.packs.length > 0 && coverage.periods.length === restock.packs.length;
+  const canMatch = restock.splitMode === "matched" && packUnits(restock.packs).length > 0 && coverage.periods.length === packUnits(restock.packs).length;
   let shares;
   let cupMap;
   if (canMatch) {
     const acc = new Map();
-    restock.packs.forEach((pack, i) => {
+    packUnits(restock.packs).forEach((pack, i) => {
       for (const s of allocate(pack.priceKopecks, cupsInRange(state.cups, coverage.periods[i].start, coverage.periods[i].end))) {
         const prev = acc.get(s.personId) || { personId: s.personId, cups: 0, shareKopecks: 0 };
         prev.cups += s.cups; prev.shareKopecks += s.shareKopecks; acc.set(s.personId, prev);
@@ -399,6 +410,10 @@ function balances() {
       net.set(s.restock.buyerId, (net.get(s.restock.buyerId) || 0) + line.unpaid);
     }
   }
+  for (const pay of state.repayments || []) {
+    net.set(pay.fromId, (net.get(pay.fromId) || 0) + pay.amountKopecks);
+    net.set(pay.toId, (net.get(pay.toId) || 0) - pay.amountKopecks);
+  }
   return state.people.map((p) => ({ person: p, net: net.get(p.id) || 0 }));
 }
 function transfers(rows) {
@@ -447,7 +462,7 @@ function setCups(date, personId, n) {
   if (value > 0) state.cups.push({ date, personId, cups: value });
   touch(); render();
 }
-function ledgerDoc() { return { kofe: 1, appVersion: APP_VERSION, updatedAt: state.updatedAt, people: state.people, cups: state.cups, restocks: state.restocks, openings: state.openings, notes: state.notes || [] }; }
+function ledgerDoc() { return { kofe: 1, appVersion: APP_VERSION, updatedAt: state.updatedAt, people: state.people, cups: state.cups, restocks: state.restocks, openings: state.openings, notes: state.notes || [], repayments: state.repayments || [] }; }
 function noteOn(date) { const row = (state.notes || []).find((n) => n.date === date); return row ? row.text : ""; }
 function setNote(date, text) {
   const clean = String(text || "").trim().slice(0, 500);
@@ -583,15 +598,19 @@ function capture() {
 }
 function readRestock(form, draft) {
   draft.date = form.date.value; draft.buyerId = form.buyerId.value; draft.note = form.note.value;
-  draft.periodsCovered = Math.max(1, Number(form.periods.value) || 1);
   draft.splitMode = form.matched.checked ? "matched" : "pooled";
+  const typedPeriods = Math.max(1, Number(form.periods.value) || 1);
   draft.packs.forEach((p, i) => {
     const nameEl = form["pname" + i];
     if (!nameEl) return;
     p.name = nameEl.value.trim() || "Кофе";
     p.priceKopecks = parseMoney(form["pprice" + i].value);
     p.massGrams = parseMass(form["pmass" + i].value);
+    p.qty = Math.max(1, Math.min(99, Math.round(Number(form["pqty" + i] && form["pqty" + i].value) || 1)));
   });
+  const count = Math.max(1, packCount(draft.packs));
+  if (!draft.periodsTouched && typedPeriods !== Number(draft.periodsCovered || count)) draft.periodsTouched = true;
+  draft.periodsCovered = draft.periodsTouched ? typedPeriods : count;
   if (!draft.extras) draft.extras = [];
   draft.extras.forEach((e, i) => {
     const nameEl = form["ename" + i];
@@ -603,25 +622,34 @@ function readRestock(form, draft) {
   });
   draft.deposits = [...form.querySelectorAll("[data-dep]")].map((el) => ({ personId: el.dataset.dep, amountKopecks: parseMoney(el.value) })).filter((d) => d.amountKopecks > 0);
 }
-function blankPack() { const prev = lastPackDefaults(); return { id: uid(), name: prev?.name || "", priceKopecks: prev?.priceKopecks || 0, massGrams: prev?.massGrams || 250 }; }
+function blankPack() { const prev = lastPackDefaults(); return { id: uid(), name: prev?.name || "", priceKopecks: prev?.priceKopecks || 0, massGrams: prev?.massGrams || 250, qty: 1 }; }
 function blankExtra() { return { id: uid(), name: "", priceKopecks: 0, from: "", to: todayISO() }; }
 function openRestock(existing) {
-  if (existing) ui.restockDraft = JSON.parse(JSON.stringify(existing));
-  else ui.restockDraft = { id: null, date: todayISO(), buyerId: (state.people.find((p) => !p.archived) || state.people[0] || {}).id || "", packs: [blankPack()], extras: [], periodsCovered: 1, splitMode: "pooled", note: "", deposits: [] };
+  if (existing) {
+    ui.restockDraft = JSON.parse(JSON.stringify(existing));
+    ui.restockDraft.periodsTouched = packCount(existing.packs) !== Math.max(1, Number(existing.periodsCovered) || packCount(existing.packs));
+  } else ui.restockDraft = { id: null, date: todayISO(), buyerId: (state.people.find((p) => !p.archived) || state.people[0] || {}).id || "", packs: [blankPack()], extras: [], periodsCovered: 1, periodsTouched: false, splitMode: "pooled", note: "", deposits: [] };
   if (!ui.restockDraft.extras) ui.restockDraft.extras = [];
   ui.sheet = "restock"; render();
 }
 function saveRestock() {
   const draft = ui.restockDraft; readRestock(document.getElementById("restock-form"), draft);
   if (!draft.buyerId) { toast("Добавьте участника в настройках"); return; }
-  const row = { id: draft.id || uid(), date: draft.date || todayISO(), buyerId: draft.buyerId, packs: draft.packs.map((p) => ({ id: p.id || uid(), name: p.name, priceKopecks: p.priceKopecks, massGrams: p.massGrams || 250 })), extras: (draft.extras || []).filter((e) => e.priceKopecks > 0).map((e) => ({ id: e.id || uid(), name: e.name || "Расход", priceKopecks: e.priceKopecks, from: e.from || "", to: e.to || "" })), periodsCovered: draft.periodsCovered || draft.packs.length, splitMode: draft.splitMode, note: draft.note || "", deposits: (draft.deposits || []).filter((d) => d.amountKopecks > 0) };
+  const row = { id: draft.id || uid(), date: draft.date || todayISO(), buyerId: draft.buyerId, packs: draft.packs.map((p) => ({ id: p.id || uid(), name: p.name, priceKopecks: p.priceKopecks, massGrams: p.massGrams || 250, qty: packQty(p) })), extras: (draft.extras || []).filter((e) => e.priceKopecks > 0).map((e) => ({ id: e.id || uid(), name: e.name || "Расход", priceKopecks: e.priceKopecks, from: e.from || "", to: e.to || "" })), periodsCovered: draft.periodsCovered || packCount(draft.packs), splitMode: draft.splitMode, note: draft.note || "", deposits: (draft.deposits || []).filter((d) => d.amountKopecks > 0) };
   if (draft.id) state.restocks = state.restocks.map((r) => r.id === draft.id ? row : r); else state.restocks.push(row);
   const alive = new Set(state.restocks.flatMap((r) => r.packs.map((p) => p.id)));
   state.openings = state.openings.filter((o) => alive.has(o.packId));
+  for (const p of row.packs) {
+    const opens = sortOpenings(state.openings.filter((o) => o.packId === p.id));
+    if (opens.length > packQty(p)) {
+      const drop = new Set(opens.slice(packQty(p)).map((o) => o.id));
+      state.openings = state.openings.filter((o) => !drop.has(o.id));
+    }
+  }
   ui.sheet = null; ui.restockDraft = null; touch(); toast("Закупка сохранена"); render();
 }
 function previewShares(draft) {
-  const fake = { id: draft.id || "preview", date: draft.date || todayISO(), buyerId: draft.buyerId, packs: draft.packs, extras: draft.extras || [], periodsCovered: draft.periodsCovered || draft.packs.length || 1, splitMode: draft.splitMode, note: "", deposits: draft.deposits || [] };
+  const fake = { id: draft.id || "preview", date: draft.date || todayISO(), buyerId: draft.buyerId, packs: draft.packs, extras: draft.extras || [], periodsCovered: draft.periodsCovered || packCount(draft.packs) || 1, splitMode: draft.splitMode, note: "", deposits: draft.deposits || [] };
   const saved = state.restocks;
   state.restocks = [...saved.filter((r) => r.id !== fake.id), fake];
   try { return settle(fake); } finally { state.restocks = saved; }
@@ -736,7 +764,7 @@ function drawDayMarks(g, x, y, parts, boxW, boxH) {
 function render(resetScroll) {
   const prev = app.querySelector("main");
   const top = !resetScroll && prev ? prev.scrollTop : 0;
-  app.innerHTML = `<header><div class="brand"><div class="mark">${ico(ICONS.cup)}</div><div><h1>Кофе-касса</h1><p>кто сколько должен за пачку</p></div></div><button class="btn sm" type="button" data-act="add-restock">Закупка</button></header><main>${view(ui.tab)}</main><nav>${TABS.map(([id, label, glyph]) => `<button type="button" data-tab="${id}" class="${ui.tab === id ? "on" : ""}">${ico(ICONS[glyph])}<span>${label}</span></button>`).join("")}</nav>${ui.pdfMenu ? pdfPersonMenu() : ""}${ui.checkMenu ? checkPersonMenu() : ""}${ui.sheet === "restock" ? restockSheet() : ""}${ui.sheet === "opening" ? openingSheet() : ""}${ui.pdfPreview ? pdfPreviewSheet() : ""}`;
+  app.innerHTML = `<header><div class="brand"><div class="mark">${ico(ICONS.cup)}</div><div><h1>Кофе-касса</h1><p>кто сколько должен за пачку</p></div></div><button class="btn sm" type="button" data-act="add-restock">Закупка</button></header><main>${view(ui.tab)}</main><nav>${TABS.map(([id, label, glyph]) => `<button type="button" data-tab="${id}" class="${ui.tab === id ? "on" : ""}">${ico(ICONS[glyph])}<span>${label}</span></button>`).join("")}</nav>${ui.pdfMenu ? pdfPersonMenu() : ""}${ui.checkMenu ? checkPersonMenu() : ""}${ui.sheet === "restock" ? restockSheet() : ""}${ui.sheet === "opening" ? openingSheet() : ""}${ui.sheet === "repay" ? repaySheet() : ""}${ui.pdfPreview ? pdfPreviewSheet() : ""}`;
   const main = app.querySelector("main");
   if (main) main.scrollTop = top;
 }
@@ -767,10 +795,13 @@ function viewBalance() {
   if (ui.estimate == null) ui.estimate = last ? rub(coffeeKopecks(last)) : "";
   const est = parseMoney(ui.estimate) ? allocate(parseMoney(ui.estimate), open.map) : [];
   const estTotal = est.reduce((s, x) => s + (x.cups || 0), 0);
+  const pays = (state.repayments || []).slice().reverse();
   return `<h2>Сегодня</h2><p class="sub">${formatDay(today)}</p><div class="desk"><section>`
     + (active.length ? active.map((p) => `<div class="card row">${personLine(p)}${stepper(today, p)}<span class="muted of">из ${formatCups(cupsThatDay(today))}</span></div>`).join("") : `<div class="card muted">Добавьте участников в «Настройках».</div>`)
-    + `</section><section><h3>Кто кому должен</h3>` + (rows.length ? rows.map((b) => `<div class="card split"><span>${esc(b.person.name)}</span><b class="${b.net < 0 ? "money-neg" : b.net > 0 ? "money-pos" : ""}">${moneySigned(b.net)}</b></div>`).join("") : `<div class="card muted">Пока нет расчётов.</div>`)
-    + (moves.length ? `<h3>Переводы</h3>` + moves.map((t) => `<div class="card">${esc(nameOf(t.from))} → ${esc(nameOf(t.to))} <b>${money(t.amount)}</b></div>`).join("") : "")
+    + `</section><section><h3>Кто кому должен</h3><p class="help">Плюс — этому человеку должны за закупку. Когда должник отдаёт деньги, нажмите «Вернул»: плюс у того, кто закупался, уменьшится на эту сумму.</p>` + (rows.length ? rows.map((b) => `<div class="card split"><span>${esc(b.person.name)}</span><b class="${b.net < 0 ? "money-neg" : b.net > 0 ? "money-pos" : ""}">${moneySigned(b.net)}</b></div>`).join("") : `<div class="card muted">Пока нет расчётов.</div>`)
+    + (moves.length ? `<h3>Переводы</h3>` + moves.map((t) => `<div class="card"><div class="split"><span>${esc(nameOf(t.from))} → ${esc(nameOf(t.to))}</span><b>${money(t.amount)}</b></div><button class="btn sm" style="margin-top:8px" type="button" data-act="repay" data-from="${t.from}" data-to="${t.to}" data-amount="${t.amount}">Вернул</button></div>`).join("") : "")
+    + `<button class="btn-ghost sm" type="button" data-act="repay">Записать возврат</button>`
+    + (pays.length ? `<h3>Уже вернули</h3>` + pays.map((p) => `<div class="card"><div class="split"><span>${formatDayShort(p.date)} · ${esc(nameOf(p.fromId))} → ${esc(nameOf(p.toId))}</span><b>${money(p.amountKopecks)}</b></div><button class="btn-ghost sm" style="margin-top:8px" type="button" data-act="del-repay" data-id="${p.id}">Убрать</button></div>`).join("") : "")
     + `<h3>Текущий период</h3><div class="card"><div class="muted">${formatDayShort(open.start)} — сегодня · ${cupsWord(open.total)}</div><label class="lbl">Прикинуть цену следующей пачки, ₽</label><input class="field" id="estimate" value="${esc(ui.estimate || "")}" inputmode="decimal" />${est.map((s) => `<div class="split" style="margin-top:8px"><span>${esc(nameOf(s.personId))} · ${cupsOf(s.cups, estTotal)}</span><span>${money(s.shareKopecks)}</span></div>`).join("")}</div></section></div>`;
 }
 function viewCups() {
@@ -959,13 +990,54 @@ function drawSlip(g, x, y, s) {
   g.stroke();
   g.restore();
 }
+function hexRgb(hex) {
+  const raw = String(hex || "#4a2a18").replace("#", "");
+  const h = raw.length === 3 ? raw.split("").map((c) => c + c).join("") : raw;
+  return [parseInt(h.slice(0, 2), 16) || 0, parseInt(h.slice(2, 4), 16) || 0, parseInt(h.slice(4, 6), 16) || 0];
+}
+function rgba(hex, a) { const [r, g, b] = hexRgb(hex); return "rgba(" + r + "," + g + "," + b + "," + a + ")"; }
+function inkOn(hex) {
+  const [r, g, b] = hexRgb(hex);
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.64 ? "#2a1810" : "#fffaf3";
+}
+function paintBowl(g, color) {
+  const body = new Path2D("M5.2 8.2h11.2v5.2a4.6 4.6 0 0 1-4.6 4.6h-2a4.6 4.6 0 0 1-4.6-4.6V8.2z");
+  const coffee = new Path2D("M6.1 9.4h9.4v3.6a3.7 3.7 0 0 1-3.7 3.7h-2a3.7 3.7 0 0 1-3.7-3.7V9.4z");
+  const handle = new Path2D("M16.4 9.2h2.4a2.15 2.15 0 0 1 0 4.3h-2.4");
+  const steam = new Path2D("M8 2.8c.75 1.35.35 2.1 0 3.2M12 2.2c.75 1.35.35 2.1 0 3.2M16 2.8c.75 1.35.35 2.1 0 3.2");
+  g.lineJoin = "round";
+  g.lineCap = "round";
+  g.lineWidth = 1.45;
+  g.fillStyle = "#fffaf3";
+  g.fill(body);
+  g.strokeStyle = color;
+  g.stroke(body);
+  g.fillStyle = color;
+  g.fill(coffee);
+  g.stroke(handle);
+  g.stroke(steam);
+}
+function dayPeople(bag) {
+  const people = [];
+  let all = 0;
+  if (bag) bag.forEach((v, id) => {
+    const n = Number(v) || 0;
+    if (n <= 0) return;
+    all += n;
+    people.push({ id, n, color: colorOf((personById(id) || {}).color) });
+  });
+  people.sort((a, b) => nameOf(a.id).localeCompare(nameOf(b.id), "ru"));
+  return { people, all };
+}
 function drawCalPdf(doc, sel, personId) {
   if (!sel.start || !sel.end) return;
   const days = cupsByDay(sel.start, sel.end);
   const endIncl = addDays(sel.end, -1);
   pdfText(doc, personId ? nameOf(personId) + " — чашки по дням" : "Календарь: сколько чашек выпили все", 28, "#4a2a18", true);
+  pdfText(doc, personId ? "В чашке его чашки из всех за день. Полоска внизу — кто пил, его цвет ярче." : "В чашке все чашки за день. Полоска внизу делится цветами людей.", 18, "#7a5640");
   let y = Number(sel.start.slice(0, 4)), m = Number(sel.start.slice(5, 7));
   const lastKey = endIncl.slice(0, 7);
+  const gap = 8, cellH = 156;
   let guard = 0;
   while (`${y}-${String(m).padStart(2, "0")}` <= lastKey && guard < 18) {
     guard++;
@@ -973,49 +1045,97 @@ function drawCalPdf(doc, sel, personId) {
     const lead = (first.getDay() + 6) % 7;
     const daysIn = new Date(y, m, 0).getDate();
     const rows = Math.ceil((lead + daysIn) / 7);
-    pdfBreak(doc, 140 + rows * 118);
+    const rowStep = cellH + gap;
+    pdfBreak(doc, 48 + rows * rowStep);
     pdfText(doc, MONTHS[m - 1] + " " + y, 28, "#4a2a18", true);
     const g = doc.page.g;
     const top = doc.page.y;
     const cw = (PDF_W - PDF_M * 2) / 7;
-    pdfFont(g, 18); g.fillStyle = "#7a5640";
-    DOW.forEach((d, i) => g.fillText(d, PDF_M + i * cw + 12, top));
+    const cellW = cw - gap;
+    pdfFont(g, 18); g.fillStyle = "#7a5640"; g.textAlign = "left"; g.textBaseline = "alphabetic";
+    DOW.forEach((d, i) => g.fillText(d, PDF_M + i * cw + 8, top));
     for (let i = 0; i < lead + daysIn; i++) {
       const col = i % 7, row = Math.floor(i / 7);
-      const x = PDF_M + col * cw, yy = top + 16 + row * 118;
-      g.fillStyle = "#fff"; g.strokeStyle = "#d4b896"; g.lineWidth = 2;
-      g.fillRect(x + 4, yy, cw - 8, 108); g.strokeRect(x + 4, yy, cw - 8, 108);
-      if (i < lead) continue;
+      const x = PDF_M + col * cw + gap / 2, yy = top + 10 + row * rowStep;
+      g.save();
+      g.beginPath();
+      g.rect(x, yy, cellW, cellH);
+      g.clip();
+      if (i < lead) { g.restore(); continue; }
       const day = i - lead + 1;
       const iso = `${y}-${String(m).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
       const inRange = iso >= sel.start && iso < sel.end;
-      g.fillStyle = inRange ? "#2a1810" : "#c4ad96";
-      pdfFont(g, 20, true); g.fillText(String(day), x + 12, yy + 24);
-      if (!inRange) continue;
-      g.save();
-      g.beginPath();
-      g.rect(x + 4, yy, cw - 8, 108);
-      g.clip();
-      const bag = days.get(iso);
-      const mine = personId ? cupParts(bag, personId) : cupParts(bag, "");
-      drawDayMarks(g, x + 8, yy + 28, mine, cw - 20, personId ? 52 : 62);
-      if (personId && bag) {
-        let own = 0, all = 0;
-        bag.forEach((v, id) => { const n = Number(v) || 0; all += n; if (id === personId) own += n; });
-        if (all) {
-          g.fillStyle = "#7a5640";
-          g.textAlign = "center";
-          pdfFont(g, 15, true);
-          g.fillText(formatCups(own) + "/" + formatCups(all), x + cw / 2, yy + 100);
-          g.textAlign = "left";
+      const bag = inRange ? days.get(iso) : null;
+      const { people, all } = dayPeople(bag);
+      let own = 0;
+      if (personId && bag) bag.forEach((v, id) => { if (id === personId) own += Number(v) || 0; });
+      const who = personId ? colorOf((personById(personId) || {}).color) : "";
+      const solo = people.length === 1 ? people[0].color : "";
+      const tint = personId ? who : (solo || "#4a2a18");
+      g.fillStyle = inRange && all ? rgba(tint, 0.18) : (inRange ? "#fffaf3" : "#f4e7d6");
+      g.fillRect(x, yy, cellW, cellH);
+      if (inRange && all) {
+        const visible = Math.min(cellW, cellH) * 0.92;
+        const cx = x + cellW / 2;
+        const cy = yy + cellH / 2 + 2;
+        const cupColor = personId ? who : (solo || "#4a2a18");
+        g.save();
+        g.translate(cx, cy);
+        g.scale(visible / 16.2, visible / 16.2);
+        g.translate(-12.75, -10.4);
+        if (personId && !own) g.globalAlpha = 0.28;
+        paintBowl(g, cupColor);
+        g.restore();
+        const label = personId ? formatCups(own) + "/" + formatCups(all) : formatCups(all);
+        g.globalAlpha = 1;
+        g.fillStyle = personId && !own ? "#7a5640" : inkOn(cupColor);
+        g.textAlign = "center";
+        g.textBaseline = "middle";
+        pdfFont(g, Math.max(18, visible * (label.length >= 5 ? 0.2 : label.length >= 4 ? 0.24 : 0.32)), true);
+        g.fillText(label, cx, cy + visible * 0.12);
+      }
+      g.globalAlpha = 1;
+      g.fillStyle = "rgba(255,250,243,0.94)";
+      g.fillRect(x + 6, yy + 6, 42, 28);
+      g.fillStyle = inRange ? "#2a1810" : "#b9a28c";
+      pdfFont(g, 22, true); g.textAlign = "left"; g.textBaseline = "alphabetic";
+      g.fillText(String(day), x + 12, yy + 28);
+      if (inRange) {
+        let badgeX = x + cellW - 26;
+        g.fillStyle = "rgba(255,250,243,0.94)";
+        if (noteOn(iso) || state.openings.some((o) => o.date === iso)) g.fillRect(badgeX - 4, yy + 6, cellW - (badgeX - x) + 2, 22);
+        if (noteOn(iso)) { drawSlip(g, badgeX, yy + 8, 18); badgeX -= 20; }
+        if (state.openings.some((o) => o.date === iso)) drawBag(g, badgeX, yy + 8, 18);
+      }
+      if (inRange && all && people.length) {
+        const barH = 18;
+        let px = x;
+        const by = yy + cellH - barH;
+        for (const p of people) {
+          const bw = cellW * (p.n / all);
+          g.fillStyle = p.color;
+          g.globalAlpha = personId && p.id !== personId ? 0.38 : 1;
+          g.fillRect(px, by, bw + 0.6, barH);
+          if (bw > 26) {
+            g.globalAlpha = 1;
+            g.fillStyle = inkOn(p.color);
+            pdfFont(g, 13, true);
+            g.textAlign = "center";
+            g.textBaseline = "middle";
+            g.fillText(String(p.n), px + bw / 2, by + barH / 2);
+          }
+          px += bw;
         }
       }
-      let badgeX = x + cw - 24;
-      if (noteOn(iso)) { drawSlip(g, badgeX, yy + 6, 16); badgeX -= 16; }
-      if (state.openings.some((o) => o.date === iso)) drawBag(g, badgeX, yy + 6, 16);
+      g.globalAlpha = 1;
+      g.textAlign = "left";
+      g.textBaseline = "alphabetic";
+      g.strokeStyle = inRange ? "#c4a27a" : "#eadcc8";
+      g.lineWidth = 2;
+      g.strokeRect(x + 1, yy + 1, cellW - 2, cellH - 2);
       g.restore();
     }
-    doc.page.y = top + 24 + rows * 118;
+    doc.page.y = top + 16 + rows * rowStep;
     m += 1; if (m === 13) { m = 1; y += 1; }
   }
 }
@@ -1148,7 +1268,7 @@ function drawCheckPdf(doc, step, personId) {
   const totalCups = step.lines.reduce((s, l) => s + (l.cups || 0), 0);
   pdfText(doc, personId ? "Чек: " + nameOf(personId) : "Чек закупки", 40, "#4a2a18", true);
   pdfText(doc, formatDay(r.date) + " · купил " + nameOf(r.buyerId), 26);
-  pdfText(doc, r.packs.map((p) => p.name + " · " + money(p.priceKopecks) + " · " + formatMass(p.massGrams)).join("; ") || "Пачка", 24);
+  pdfText(doc, r.packs.map((p) => packLabel(p)).join("; ") || "Пачка", 24);
   if (r.extras && r.extras.length) pdfText(doc, "Дополнительно, по чашкам: " + r.extras.map((e) => extraLabel(e)).join("; "), 24);
   pdfText(doc, "Период: " + formatDayShort(step.coverage.start) + " — " + formatDayShort(step.coverage.end > step.coverage.start ? addDays(step.coverage.end, -1) : step.coverage.end), 24, "#7a5640");
   pdfText(doc, "Сумма закупки: " + money(step.total), 28, "#2a1810", true);
@@ -1247,7 +1367,7 @@ function viewRestocks() {
   if (!list.length) return `<h2>Закупки</h2><p class="sub">Пачки с ценой и массой</p><div class="card muted">Пока пусто.</div><button class="btn" type="button" data-act="add-restock">Добавить закупку</button>`;
   return `<h2>Закупки</h2><p class="sub">Цена подтягивается из прошлых пачек с тем же именем</p><div class="cards">` + bankRun(state.restocks).steps.slice().reverse().map((s) => {
     const r = s.restock;
-    return `<div class="card"><div class="split"><b>${formatDay(r.date)}</b><span>${money(s.total)}</span></div><div class="muted" style="margin:6px 0">${esc(nameOf(r.buyerId))} · ${r.periodsCovered} пер.</div><div>${r.packs.map((p) => esc(p.name) + " · " + money(p.priceKopecks) + " · " + formatMass(p.massGrams)).join("<br>")}${(r.extras || []).length ? "<br>" + r.extras.map((e) => esc(extraLabel(e))).join("<br>") : ""}</div><div class="muted" style="margin-top:6px">${formatDayShort(s.coverage.start)} — ${formatDayShort(s.coverage.end > s.coverage.start ? addDays(s.coverage.end, -1) : s.coverage.end)}</div>${s.lines.filter((x) => x.shareKopecks || x.cups || x.carriedIn || x.deposit).map((x) => { const cups = s.lines.reduce((n, l) => n + (l.cups || 0), 0); const shown = (x.carriedIn || x.deposit || x.extraKopecks) ? checkExplain(x, cups, s.coffee != null ? s.coffee : s.total).map((row) => `<div class="${row.kind === "due" ? "" : row.kind === "bank" ? "money-pos" : "muted"}">${esc(row.text)}</div>`).join("") : ""; return `<div class="split" style="margin-top:8px"><span>${esc(nameOf(x.personId))} · ${cupsOf(x.cups, cups)}</span><span>${money(x.unpaid || 0)}</span></div>${shown}`; }).join("")}<div class="row" style="margin-top:8px"><button class="btn-ghost sm" type="button" data-act="edit-restock" data-id="${r.id}">Править</button><button class="btn-ghost sm" type="button" data-act="del-restock" data-id="${r.id}">Удалить</button></div></div>`;
+    return `<div class="card"><div class="split"><b>${formatDay(r.date)}</b><span>${money(s.total)}</span></div><div class="muted" style="margin:6px 0">${esc(nameOf(r.buyerId))} · ${r.periodsCovered} пер.</div><div>${r.packs.map((p) => esc(packLabel(p))).join("<br>")}${(r.extras || []).length ? "<br>" + r.extras.map((e) => esc(extraLabel(e))).join("<br>") : ""}</div><div class="muted" style="margin-top:6px">${formatDayShort(s.coverage.start)} — ${formatDayShort(s.coverage.end > s.coverage.start ? addDays(s.coverage.end, -1) : s.coverage.end)}</div>${s.lines.filter((x) => x.shareKopecks || x.cups || x.carriedIn || x.deposit).map((x) => { const cups = s.lines.reduce((n, l) => n + (l.cups || 0), 0); const shown = (x.carriedIn || x.deposit || x.extraKopecks) ? checkExplain(x, cups, s.coffee != null ? s.coffee : s.total).map((row) => `<div class="${row.kind === "due" ? "" : row.kind === "bank" ? "money-pos" : "muted"}">${esc(row.text)}</div>`).join("") : ""; return `<div class="split" style="margin-top:8px"><span>${esc(nameOf(x.personId))} · ${cupsOf(x.cups, cups)}</span><span>${money(x.unpaid || 0)}</span></div>${shown}`; }).join("")}<div class="row" style="margin-top:8px"><button class="btn-ghost sm" type="button" data-act="edit-restock" data-id="${r.id}">Править</button><button class="btn-ghost sm" type="button" data-act="del-restock" data-id="${r.id}">Удалить</button></div></div>`;
   }).join("") + `</div><button class="btn" type="button" data-act="add-restock" style="margin-top:12px">Добавить закупку</button>`;
 }
 function viewBank() {
@@ -1262,7 +1382,7 @@ function viewBank() {
       const rows = checkExplain(l, totalCups, step.coffee != null ? step.coffee : step.total).map((row) => `<div class="${row.kind === "due" ? "" : row.kind === "bank" ? "money-pos" : "muted"}">${esc(row.text)}</div>`).join("");
       return `<div class="card" style="margin-bottom:8px"><div class="split"><span>${esc(nameOf(l.personId))}</span><b>${money(l.unpaid || 0)}</b></div><div class="muted">${formatCups(l.cups)} из ${formatCups(totalCups)} чашек</div>${rows}</div>`;
     }).join("");
-    return `<div class="card"><div class="split"><b>${formatDay(r.date)}</b><span>${money(step.total)}</span></div><div class="muted" style="margin:6px 0">${r.packs.map((p) => esc(p.name) + " · " + money(p.priceKopecks)).join("<br>")}${(r.extras || []).length ? "<br>" + r.extras.map((e) => esc(extraLabel(e))).join("<br>") : ""}</div><div class="muted">${formatDayShort(step.coverage.start)} — ${formatDayShort(step.coverage.end > step.coverage.start ? addDays(step.coverage.end, -1) : step.coverage.end)} · всего ${cupsWord(totalCups)}</div>${body}<div class="row" style="margin-top:8px;flex-wrap:wrap"><button class="btn-ghost sm" type="button" data-act="pdf-check" data-id="${r.id}">Чек всем</button><button class="btn-ghost sm" type="button" data-act="pdf-check" data-id="${r.id}" data-cal="1">С календарём</button><button class="btn sm" type="button" data-act="check-menu" data-id="${r.id}">Чек человеку</button><button class="btn sm" type="button" data-act="check-menu" data-id="${r.id}" data-cal="1">Чек человеку с календарём</button></div></div>`;
+    return `<div class="card"><div class="split"><b>${formatDay(r.date)}</b><span>${money(step.total)}</span></div><div class="muted" style="margin:6px 0">${r.packs.map((p) => esc(packLabel(p).replace(" · " + formatMass(p.massGrams), ""))).join("<br>")}${(r.extras || []).length ? "<br>" + r.extras.map((e) => esc(extraLabel(e))).join("<br>") : ""}</div><div class="muted">${formatDayShort(step.coverage.start)} — ${formatDayShort(step.coverage.end > step.coverage.start ? addDays(step.coverage.end, -1) : step.coverage.end)} · всего ${cupsWord(totalCups)}</div>${body}<div class="row" style="margin-top:8px;flex-wrap:wrap"><button class="btn-ghost sm" type="button" data-act="pdf-check" data-id="${r.id}">Чек всем</button><button class="btn-ghost sm" type="button" data-act="pdf-check" data-id="${r.id}" data-cal="1">С календарём</button><button class="btn sm" type="button" data-act="check-menu" data-id="${r.id}">Чек человеку</button><button class="btn sm" type="button" data-act="check-menu" data-id="${r.id}" data-cal="1">Чек человеку с календарём</button></div></div>`;
   }).join("");
   return `<h2>Банк</h2><p class="sub">Остаток каждого. Если человек внёс больше своей доли, лишнее ждёт следующую закупку.</p>
     <div class="card split"><span>Всего в остатке</span><b class="${total > 0 ? "money-pos" : ""}">${money(total)}</b></div>
@@ -1309,13 +1429,13 @@ function restockSheet() {
   return `<div class="sheet"><div class="panel"><div class="row"><h2 class="grow">${d.id ? "Закупка" : "Новая закупка"}</h2><button class="btn-ghost sm" type="button" data-act="close">Закрыть</button></div>
     <form id="restock-form"><label class="lbl">Дата</label><input class="field" name="date" type="date" value="${esc(d.date)}" />
       <label class="lbl">Кто купил</label><select class="field" name="buyerId">${people.map((p) => `<option value="${p.id}" ${p.id === d.buyerId ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>
-      <h3>Пачки</h3>${d.packs.map((p, i) => `<div class="card"><label class="lbl">Название</label><input class="field" name="pname${i}" value="${esc(p.name)}" data-pack="${i}" data-kind="name" /><div class="row"><div class="grow"><label class="lbl">Цена, ₽</label><input class="field" name="pprice${i}" inputmode="decimal" value="${p.priceKopecks ? rub(p.priceKopecks) : ""}" /></div><div class="grow"><label class="lbl">Масса, г</label><input class="field" name="pmass${i}" inputmode="decimal" value="${p.massGrams || ""}" /></div></div><button class="btn-ghost sm" style="margin-top:8px" type="button" data-act="del-pack" data-i="${i}">Убрать пачку</button></div>`).join("")}
+      <h3>Пачки</h3><p class="help">Цена и масса — за одну пачку. Несколько одинаковых ставьте количеством: сумма и число периодов посчитаются сами.</p>${d.packs.map((p, i) => `<div class="card"><label class="lbl">Название</label><input class="field" name="pname${i}" value="${esc(p.name)}" data-pack="${i}" data-kind="name" /><div class="row"><div class="grow"><label class="lbl">Цена за штуку, ₽</label><input class="field" name="pprice${i}" inputmode="decimal" value="${p.priceKopecks ? rub(p.priceKopecks) : ""}" /></div><div class="grow"><label class="lbl">Масса одной, г</label><input class="field" name="pmass${i}" inputmode="decimal" value="${p.massGrams || ""}" /></div></div><div class="row" style="margin-top:8px"><span class="grow">Одинаковых пачек</span><span class="step"><button type="button" data-act="qty" data-i="${i}" data-d="-1">−</button><input name="pqty${i}" inputmode="numeric" aria-label="Количество пачек" value="${packQty(p)}" /><button type="button" data-act="qty" data-i="${i}" data-d="1">+</button></span></div><p class="muted">${packQty(p)} × ${money(p.priceKopecks)} = ${money(packCost(p))}</p><button class="btn-ghost sm" type="button" data-act="del-pack" data-i="${i}">Убрать</button></div>`).join("")}
       <button class="btn-ghost" type="button" data-act="add-pack">Ещё пачка</button>
       <h3>Дополнительные расходы</h3>
       <p class="help">Молоко, сахар, фильтры и всё, кроме кофе. Сумма делится по выпитым чашкам. Даты можно задать свои: доля считается только за эти дни. Пустые даты — тот же период, что у кофе.</p>
       ${extras.length ? extras.map((e, i) => `<div class="card"><label class="lbl">Что купили</label><input class="field" name="ename${i}" value="${esc(e.name)}" placeholder="Молоко" /><label class="lbl">Сумма, ₽</label><input class="field" name="eprice${i}" inputmode="decimal" value="${e.priceKopecks ? rub(e.priceKopecks) : ""}" /><div class="row"><div class="grow"><label class="lbl">С даты</label><input class="field" name="efrom${i}" type="date" value="${esc(e.from || "")}" /></div><div class="grow"><label class="lbl">По дату</label><input class="field" name="eto${i}" type="date" value="${esc(e.to || "")}" /></div></div><button class="btn-ghost sm" style="margin-top:8px" type="button" data-act="del-extra" data-i="${i}">Убрать</button></div>`).join("") : `<div class="card muted">Пока только кофе.</div>`}
       <button class="btn-ghost" type="button" data-act="add-extra">Добавить расход</button>
-      <label class="lbl">Сколько последних периодов закрывает закупка</label><input class="field" name="periods" type="number" min="1" value="${d.periodsCovered || d.packs.length}" />
+      <label class="lbl">Сколько последних периодов закрывает закупка</label><input class="field" name="periods" type="number" min="1" value="${d.periodsCovered || packCount(d.packs)}" /><p class="help">Само ставится по числу пачек. Если нужно иначе — поправьте это поле.</p>
       <label class="row" style="margin-top:8px;font-size:14px"><input name="matched" type="checkbox" ${d.splitMode === "matched" ? "checked" : ""}/> Каждая пачка на свой период</label>
       <h3>Кто сколько внёс</h3>
       <p class="help">Сумма человека, не цена пачки. Если внёс больше своей доли, лишнее перейдёт на следующую закупку.</p>
@@ -1324,11 +1444,23 @@ function restockSheet() {
       <div class="card"><div class="muted">${splitHead} · ${formatDayShort(live.coverage.start)} — ${formatDayShort(live.coverage.end)}</div>${shownLines.map((s) => `<div class="split" style="margin-top:8px"><span>${esc(nameOf(s.personId))} · ${cupsOf(s.cups, previewCups)}</span><b>${money(s.unpaid || 0)}</b></div>${lineText(s)}`).join("") || `<div class="muted">Нет чашек в периоде — сумма делится поровну.</div>`}</div>
       <button class="btn" type="submit">Сохранить</button></form></div></div>`;
 }
+function repaySheet() {
+  const d = ui.repayDraft || { fromId: "", toId: "", amount: "", date: todayISO() };
+  const people = state.people.filter((p) => !p.archived || p.id === d.fromId || p.id === d.toId);
+  const opt = (selected) => people.map((p) => `<option value="${p.id}" ${p.id === selected ? "selected" : ""}>${esc(p.name)}</option>`).join("");
+  return `<div class="sheet"><div class="panel"><div class="row"><h2 class="grow">Возврат денег</h2><button class="btn-ghost sm" type="button" data-act="close">Закрыть</button></div>
+    <form id="repay-form"><p class="help">Должник отдал деньги тому, кто закупался. Эта сумма спишется с долга и с плюса закупщика.</p>
+      <label class="lbl">Кто вернул</label><select class="field" name="fromId">${opt(d.fromId)}</select>
+      <label class="lbl">Кому</label><select class="field" name="toId">${opt(d.toId)}</select>
+      <label class="lbl">Сумма, ₽</label><input class="field" name="amount" inputmode="decimal" value="${esc(d.amount || "")}" />
+      <label class="lbl">Дата</label><input class="field" name="date" type="date" value="${esc(d.date || todayISO())}" />
+      <button class="btn" style="margin-top:12px" type="submit">Сохранить</button></form></div></div>`;
+}
 function openingSheet() {
   const d = ui.openingDraft; const rows = unopened();
   if (d.packId && !rows.some((r) => r.pack.id === d.packId)) { const cur = findPack(d.packId); if (cur) rows.unshift(cur); }
   return `<div class="sheet"><div class="panel"><div class="row"><h2 class="grow">Открыть пачку</h2><button class="btn-ghost sm" type="button" data-act="close">Закрыть</button></div>
-    ${rows.length ? `<form id="opening-form"><label class="lbl">Дата</label><input class="field" type="date" name="date" value="${esc(d.date)}" /><label class="lbl">Пачка из закупок</label><select class="field" name="packId">${rows.map((r) => `<option value="${r.pack.id}" ${r.pack.id === d.packId ? "selected" : ""}>${esc(r.pack.name)} · ${money(r.pack.priceKopecks)} · ${formatMass(r.pack.massGrams)}</option>`).join("")}</select><p class="help">Отчётный период считается от даты открытия до следующего открытия. Цена берётся из закупки.</p><button class="btn" type="submit">Сохранить</button></form>` : `<div class="card muted">Все купленные пачки уже открыты. Сначала добавьте закупку.</div>`}</div></div>`;
+    ${rows.length ? `<form id="opening-form"><label class="lbl">Дата</label><input class="field" type="date" name="date" value="${esc(d.date)}" /><label class="lbl">Пачка из закупок</label><select class="field" name="packId">${rows.map((r) => `<option value="${r.pack.id}" ${r.pack.id === d.packId ? "selected" : ""}>${esc(packLabel(r.pack))}${packQty(r.pack) > 1 ? " · осталось " + (r.left || packQty(r.pack)) + " из " + packQty(r.pack) : ""}</option>`).join("")}</select><p class="help">Каждую штуку можно открыть в свой день. Период считается от даты открытия до следующего.</p><button class="btn" type="submit">Сохранить</button></form>` : `<div class="card muted">Все купленные пачки уже открыты. Сначала добавьте закупку.</div>`}</div></div>`;
 }
 
 function saveAppFile() {
@@ -1380,10 +1512,30 @@ app.addEventListener("click", (e) => {
   if (act === "today") { ui.selected = todayISO(); ui.month = ui.selected.slice(0, 7); render(); return; }
   if (act === "day") { ui.selected = el.dataset.date; ui.month = ui.selected.slice(0, 7); render(); return; }
   if (act === "add-restock") { openRestock(null); return; }
+  if (act === "repay") {
+    ui.repayDraft = { fromId: el.dataset.from || "", toId: el.dataset.to || "", amount: el.dataset.amount ? rub(Number(el.dataset.amount)) : "", date: todayISO() };
+    ui.sheet = "repay";
+    render();
+    return;
+  }
+  if (act === "del-repay") {
+    state.repayments = (state.repayments || []).filter((p) => p.id !== el.dataset.id);
+    touch();
+    render();
+    return;
+  }
   if (act === "edit-restock") { openRestock(state.restocks.find((r) => r.id === el.dataset.id)); return; }
-  if (act === "close") { ui.sheet = null; ui.restockDraft = null; ui.openingDraft = null; render(); return; }
-  if (act === "add-pack") { ui.restockDraft.packs.push(blankPack()); ui.restockDraft.periodsCovered = ui.restockDraft.packs.length; render(); return; }
-  if (act === "del-pack") { ui.restockDraft.packs.splice(Number(el.dataset.i), 1); if (!ui.restockDraft.packs.length) ui.restockDraft.packs.push(blankPack()); ui.restockDraft.periodsCovered = ui.restockDraft.packs.length; render(); return; }
+  if (act === "close") { ui.sheet = null; ui.restockDraft = null; ui.openingDraft = null; ui.repayDraft = null; render(); return; }
+  if (act === "add-pack") { ui.restockDraft.packs.push(blankPack()); if (!ui.restockDraft.periodsTouched) ui.restockDraft.periodsCovered = packCount(ui.restockDraft.packs); render(); return; }
+  if (act === "del-pack") { ui.restockDraft.packs.splice(Number(el.dataset.i), 1); if (!ui.restockDraft.packs.length) ui.restockDraft.packs.push(blankPack()); if (!ui.restockDraft.periodsTouched) ui.restockDraft.periodsCovered = packCount(ui.restockDraft.packs); render(); return; }
+  if (act === "qty") {
+    const p = ui.restockDraft && ui.restockDraft.packs[Number(el.dataset.i)];
+    if (!p) return;
+    p.qty = Math.max(1, Math.min(99, packQty(p) + Number(el.dataset.d || 0)));
+    if (!ui.restockDraft.periodsTouched) ui.restockDraft.periodsCovered = packCount(ui.restockDraft.packs);
+    render();
+    return;
+  }
   if (act === "add-extra") { if (!ui.restockDraft.extras) ui.restockDraft.extras = []; ui.restockDraft.extras.push(blankExtra()); render(); return; }
   if (act === "del-extra") { ui.restockDraft.extras.splice(Number(el.dataset.i), 1); render(); return; }
   if (act === "del-restock") {
@@ -1449,9 +1601,23 @@ app.addEventListener("submit", (e) => {
   if (e.target.id === "opening-form") {
     e.preventDefault(); const date = e.target.date.value; const packId = e.target.packId.value;
     if (!packId) { toast("Нет пачки"); return; }
-    state.openings = state.openings.filter((o) => o.packId !== packId);
+    const found = findPack(packId);
+    const qty = found ? packQty(found.pack) : 1;
+    if (state.openings.filter((o) => o.packId === packId).length >= qty) { toast("Эти пачки уже все открыты"); return; }
     state.openings.push({ id: uid(), date, packId });
     ui.sheet = null; touch(); toast("Пачка открыта"); render();
+  }
+  if (e.target.id === "repay-form") {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const fromId = String(fd.get("fromId") || "");
+    const toId = String(fd.get("toId") || "");
+    const amount = parseMoney(fd.get("amount"));
+    if (!fromId || !toId || fromId === toId) { toast("Выберите двух разных людей"); return; }
+    if (!amount) { toast("Введите сумму"); return; }
+    if (!state.repayments) state.repayments = [];
+    state.repayments.push({ id: uid(), date: fd.get("date") || todayISO(), fromId, toId, amountKopecks: amount });
+    ui.sheet = null; ui.repayDraft = null; touch(); toast("Возврат записан"); render();
   }
 });
 app.addEventListener("change", (e) => {
@@ -1468,6 +1634,13 @@ app.addEventListener("change", (e) => {
   if (t.id === "estimate") { ui.estimate = t.value; render(); return; }
   if (t.id === "hist-price") { ui.histPrice = t.value; render(); return; }
   if (t.dataset && t.dataset.dep && ui.restockDraft) { readRestock(document.getElementById("restock-form"), ui.restockDraft); render(); return; }
+  if (ui.restockDraft && t.form && t.form.id === "restock-form" && t.name && t.name !== "note" && !t.name.startsWith("pname") && !t.name.startsWith("ename")) {
+    readRestock(t.form, ui.restockDraft);
+    if (t.name === "periods") { ui.restockDraft.periodsTouched = true; ui.restockDraft.periodsCovered = Math.max(1, Number(t.value) || 1); }
+    else if (!ui.restockDraft.periodsTouched) ui.restockDraft.periodsCovered = packCount(ui.restockDraft.packs);
+    render();
+    return;
+  }
   if (t.id === "import-file" && t.files && t.files[0]) {
     t.files[0].text().then((text) => { applyDoc(JSON.parse(text)); touch(); toast("JSON загружен"); }).catch(() => toast("Не удалось прочитать файл"));
   }
